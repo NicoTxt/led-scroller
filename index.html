@@ -1015,7 +1015,7 @@
         textColor: '#FF6A00',
         bgColor: '#000000',
         style: 'led',          // 'led' | 'smooth'
-        density: 'medium',     // 'fine' | 'medium' | 'large'
+        density: 'fine',       // 'fine' | 'medium' | 'large'
         font: 'bold',          // 'bold' | 'condensed' | 'mono'
         blink: 'off',          // 'off' | 'slow' | 'fast'
         autoLandscape: true,
@@ -1077,7 +1077,15 @@
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (!raw) return { ...DEFAULT_STATE };
-          return { ...DEFAULT_STATE, ...JSON.parse(raw) };
+          const parsed = JSON.parse(raw);
+          const merged = { ...DEFAULT_STATE, ...parsed };
+          // Upgrade earlier v1 default density ('medium') to crisp 'fine' once
+          if (!parsed._v2) {
+            merged.density = 'fine';
+            merged._v2 = true;
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch {}
+          }
+          return merged;
         } catch {
           return { ...DEFAULT_STATE };
         }
@@ -1085,6 +1093,7 @@
 
       function saveState() {
         try {
+          state._v2 = true;
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
         } catch {}
       }
@@ -1130,25 +1139,6 @@
         return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
       }
 
-      function hslToRgb(h, s, l) {
-        const c = (1 - Math.abs(2 * l - 1)) * s;
-        const hp = ((h % 360) + 360) % 360 / 60;
-        const x = c * (1 - Math.abs((hp % 2) - 1));
-        let r = 0, g = 0, b = 0;
-        if (hp < 1) { r = c; g = x; }
-        else if (hp < 2) { r = x; g = c; }
-        else if (hp < 3) { g = c; b = x; }
-        else if (hp < 4) { g = x; b = c; }
-        else if (hp < 5) { r = x; b = c; }
-        else { r = c; b = x; }
-        const m = l - c / 2;
-        return {
-          r: Math.round((r + m) * 255),
-          g: Math.round((g + m) * 255),
-          b: Math.round((b + m) * 255)
-        };
-      }
-
       function getFontFamily(fontKey) {
         if (fontKey === 'condensed') {
           return '"Arial Narrow", "Helvetica Neue Condensed Bold", "Roboto Condensed", -apple-system, sans-serif';
@@ -1165,7 +1155,9 @@
       }
 
       // =========================================================================
-      // High-FPS LED & Smooth Neon Canvas Renderer (Dual-pass true-color emojis!)
+      // High-FPS Retina LED & Smooth Neon Renderer
+      // Draws crisp full-resolution typography + native color emojis, then applies
+      // a pre-cached perforated HD LED aperture grille for maximum legibility.
       // =========================================================================
       class LedRenderer {
         constructor(canvas, isPreview) {
@@ -1173,16 +1165,12 @@
           this.ctx = canvas.getContext('2d', { alpha: false });
           this.isPreview = isPreview;
 
-          // Two tiny grid-sized offscreen canvases for exact color-emoji detection
-          this.sampleA = document.createElement('canvas');
-          this.ctxA = this.sampleA.getContext('2d', { willReadFrequently: true });
-          this.sampleB = document.createElement('canvas');
-          this.ctxB = this.sampleB.getContext('2d', { willReadFrequently: true });
-
-          // Cached unlit LED matrix background
+          // Cached unlit subtle diode background & perforated LED aperture mask
           this.bgCache = document.createElement('canvas');
           this.bgCacheCtx = this.bgCache.getContext('2d', { alpha: false });
-          this.bgCacheKey = '';
+          this.maskCache = document.createElement('canvas');
+          this.maskCacheCtx = this.maskCache.getContext('2d');
+          this.cacheKey = '';
 
           // Virtual display dimensions (in logical px, post-rotation)
           this.logicalW = 1;
@@ -1210,7 +1198,7 @@
           if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
             this.canvas.width = pixelW;
             this.canvas.height = pixelH;
-            this.bgCacheKey = '';
+            this.cacheKey = '';
           }
 
           this.dpr = dpr;
@@ -1230,12 +1218,16 @@
           }
         }
 
-        ensureBgCache(cols, rows, pitch, bgRgb, isDarkBg) {
+        ensureLedCaches(cols, rows, pitch, bgRgb, isDarkBg) {
           const pw = Math.round(this.logicalW * this.dpr);
           const ph = Math.round(this.logicalH * this.dpr);
-          const key = `${pw}x${ph}:${cols}x${rows}:${state.bgColor}`;
-          if (this.bgCacheKey === key) return;
+          const key = `${pw}x${ph}:${cols}x${rows}:${state.bgColor}:${state.density}`;
+          if (this.cacheKey === key) return;
 
+          const offsetX = (this.logicalW - cols * pitch) * 0.5;
+          const offsetY = (this.logicalH - rows * pitch) * 0.5;
+
+          // 1. Subtle unlit LED matrix background
           this.bgCache.width = pw;
           this.bgCache.height = ph;
           const bctx = this.bgCacheCtx;
@@ -1243,13 +1235,10 @@
           bctx.fillStyle = state.bgColor;
           bctx.fillRect(0, 0, this.logicalW, this.logicalH);
 
-          // Subtle physical unlit LED sockets
           bctx.fillStyle = isDarkBg
-            ? 'rgba(255, 255, 255, 0.055)'
-            : 'rgba(0, 0, 0, 0.07)';
-          const rUnlit = Math.max(1, pitch * 0.34);
-          const offsetX = (this.logicalW - cols * pitch) * 0.5;
-          const offsetY = (this.logicalH - rows * pitch) * 0.5;
+            ? 'rgba(255, 255, 255, 0.036)'
+            : 'rgba(0, 0, 0, 0.045)';
+          const rUnlit = Math.max(0.9, pitch * 0.36);
 
           bctx.beginPath();
           for (let row = 0; row < rows; row++) {
@@ -1262,7 +1251,34 @@
           }
           bctx.fill();
 
-          this.bgCacheKey = key;
+          // 2. Perforated HD LED aperture grille overlay (keeps text 100% crisp & legible!)
+          this.maskCache.width = pw;
+          this.maskCache.height = ph;
+          const mctx = this.maskCacheCtx;
+          mctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+          mctx.clearRect(0, 0, this.logicalW, this.logicalH);
+
+          const maskStrength = state.density === 'fine'
+            ? 0.48
+            : (state.density === 'large' ? 0.78 : 0.64);
+          mctx.fillStyle = `rgba(${bgRgb.r}, ${bgRgb.g}, ${bgRgb.b}, ${maskStrength})`;
+          mctx.fillRect(0, 0, this.logicalW, this.logicalH);
+
+          mctx.globalCompositeOperation = 'destination-out';
+          const rHole = Math.max(1.0, pitch * (state.density === 'fine' ? 0.45 : 0.43));
+          mctx.beginPath();
+          for (let row = 0; row < rows; row++) {
+            const cy = offsetY + (row + 0.5) * pitch;
+            for (let col = 0; col < cols; col++) {
+              const cx = offsetX + (col + 0.5) * pitch;
+              mctx.moveTo(cx + rHole, cy);
+              mctx.arc(cx, cy, rHole, 0, Math.PI * 2);
+            }
+          }
+          mctx.fill();
+          mctx.globalCompositeOperation = 'source-over';
+
+          this.cacheKey = key;
         }
 
         render(nowSec, dt) {
@@ -1307,16 +1323,14 @@
           const sizeNorm = (state.size - 35) / 60; // 0..1
           const fontRatio = 0.32 + sizeNorm * 0.50; // 0.32..0.82 of display height
 
-          // Determine grid rows (used for LED mode; also keeps scroll speed identical across styles!)
+          // High-resolution HD LED pitch
           let rows;
-          if (state.density === 'fine') rows = this.isPreview ? 26 : 36;
-          else if (state.density === 'large') rows = this.isPreview ? 14 : 18;
-          else rows = this.isPreview ? 20 : 26;
+          if (state.density === 'fine') rows = this.isPreview ? 44 : 68;
+          else if (state.density === 'large') rows = this.isPreview ? 24 : 36;
+          else rows = this.isPreview ? 34 : 50;
 
           const pitch = H / rows;
-          const cols = Math.max(8, Math.floor(W / pitch));
-          const gridOffsetX = (W - cols * pitch) * 0.5;
-          const gridOffsetY = (H - rows * pitch) * 0.5;
+          const cols = Math.max(12, Math.floor(W / pitch));
 
           // Measure text in display space
           const fontPxDisplay = H * fontRatio;
@@ -1377,19 +1391,25 @@
             }
           }
 
+          const finalFontPx = fontPxDisplay * staticFitScale;
+
           if (state.style === 'smooth') {
-            this.renderSmooth(ctx, W, H, displayText, fontPxDisplay * staticFitScale, drawPositions, nowSec, blinkAlpha, isDarkBg);
+            ctx.fillStyle = state.bgColor;
+            ctx.fillRect(0, 0, W, H);
+            this.drawCrispText(ctx, W, H, displayText, finalFontPx, drawPositions, nowSec, blinkAlpha, isDarkBg, 0.16);
           } else {
-            this.renderLedMatrix(ctx, W, H, cols, rows, pitch, gridOffsetX, gridOffsetY, displayText, fontRatio * staticFitScale, drawPositions, nowSec, blinkAlpha, bgRgb, isDarkBg);
+            this.ensureLedCaches(cols, rows, pitch, bgRgb, isDarkBg);
+            ctx.drawImage(this.bgCache, 0, 0, W, H);
+            if (blinkAlpha > 0.08) {
+              this.drawCrispText(ctx, W, H, displayText, finalFontPx, drawPositions, nowSec, blinkAlpha, isDarkBg, 0.12);
+            }
+            ctx.drawImage(this.maskCache, 0, 0, W, H);
           }
 
           ctx.restore();
         }
 
-        renderSmooth(ctx, W, H, text, fontPx, positions, nowSec, blinkAlpha, isDarkBg) {
-          ctx.fillStyle = state.bgColor;
-          ctx.fillRect(0, 0, W, H);
-
+        drawCrispText(ctx, W, H, text, fontPx, positions, nowSec, blinkAlpha, isDarkBg, glowFactor) {
           ctx.save();
           ctx.globalAlpha = blinkAlpha;
           ctx.font = getFontString(state.font, fontPx);
@@ -1410,145 +1430,14 @@
 
           ctx.fillStyle = fillStyle;
           if (isDarkBg) {
-            ctx.shadowColor = state.colorMode === 'rainbow' ? 'rgba(255,255,255,0.45)' : state.textColor;
-            ctx.shadowBlur = Math.max(8, fontPx * 0.16);
+            ctx.shadowColor = state.colorMode === 'rainbow' ? 'rgba(255,255,255,0.42)' : state.textColor;
+            ctx.shadowBlur = Math.max(6, fontPx * glowFactor);
           }
 
           for (const x of positions) {
             ctx.fillText(text, x, cy);
           }
           ctx.restore();
-        }
-
-        renderLedMatrix(ctx, W, H, cols, rows, pitch, offsetX, offsetY, text, fontRatio, positions, nowSec, blinkAlpha, bgRgb, isDarkBg) {
-          // 1. Paint cached unlit LED grid background in a single blit
-          this.ensureBgCache(cols, rows, pitch, bgRgb, isDarkBg);
-          ctx.drawImage(this.bgCache, 0, 0, W, H);
-
-          if (blinkAlpha <= 0.08) return;
-
-          // 2. Render text into tiny dual-pass grid canvases (cols x rows) to separate glyphs from color emojis
-          if (this.sampleA.width !== cols || this.sampleA.height !== rows) {
-            this.sampleA.width = cols;
-            this.sampleA.height = rows;
-            this.sampleB.width = cols;
-            this.sampleB.height = rows;
-          }
-
-          const ctxA = this.ctxA;
-          const ctxB = this.ctxB;
-          ctxA.clearRect(0, 0, cols, rows);
-          ctxB.clearRect(0, 0, cols, rows);
-
-          const gridFontPx = rows * fontRatio;
-          const fontStr = getFontString(state.font, gridFontPx);
-          const cyGrid = rows * 0.53;
-
-          ctxA.font = fontStr;
-          ctxA.textBaseline = 'middle';
-          ctxA.textAlign = 'left';
-          ctxA.fillStyle = '#ff00ff';
-
-          ctxB.font = fontStr;
-          ctxB.textBaseline = 'middle';
-          ctxB.textAlign = 'left';
-          ctxB.fillStyle = '#00ffff';
-
-          for (const xDisplay of positions) {
-            const xGrid = (xDisplay - offsetX) / pitch;
-            ctxA.fillText(text, xGrid, cyGrid);
-            ctxB.fillText(text, xGrid, cyGrid);
-          }
-
-          const dataA = ctxA.getImageData(0, 0, cols, rows).data;
-          const dataB = ctxB.getImageData(0, 0, cols, rows).data;
-
-          const baseRgb = hexToRgb(state.textColor);
-          const rBody = Math.max(1.2, pitch * 0.39);
-          const rHalo = Math.max(2.0, pitch * 0.72);
-          const rCore = Math.max(0.7, pitch * 0.16);
-          const isRainbow = state.colorMode === 'rainbow';
-          const rainbowPhase = nowSec * 140;
-
-          // Collect lit LEDs once so we can batch halo pass cleanly
-          const litDots = [];
-
-          for (let row = 0; row < rows; row++) {
-            const cy = offsetY + (row + 0.5) * pitch;
-            const rowIdx = row * cols;
-            for (let col = 0; col < cols; col++) {
-              const i = (rowIdx + col) * 4;
-              const alphaByte = dataA[i + 3];
-              if (alphaByte < 24) continue;
-
-              const rA = dataA[i];
-              const gA = dataA[i + 1];
-              const bA = dataA[i + 2];
-              const diff = Math.abs(rA - dataB[i]) + Math.abs(gA - dataB[i + 1]);
-
-              let r, g, b;
-              if (diff > 55) {
-                // Standard text/symbol glyph
-                if (isRainbow) {
-                  const hue = (col / cols) * 320 - rainbowPhase;
-                  const c = hslToRgb(hue, 0.96, isDarkBg ? 0.57 : 0.44);
-                  r = c.r; g = c.g; b = c.b;
-                } else {
-                  r = baseRgb.r; g = baseRgb.g; b = baseRgb.b;
-                }
-              } else {
-                // Native full-color emoji pixel!
-                r = rA; g = gA; b = bA;
-                // Keep dark emoji outlines subtly dimmed on dark backgrounds like real RGB billboards
-                if (isDarkBg && (r + g + b) < 42) continue;
-              }
-
-              const intensity = Math.min(1, (alphaByte / 215)) * blinkAlpha;
-              const cx = offsetX + (col + 0.5) * pitch;
-              litDots.push(cx, cy, r, g, b, intensity);
-            }
-          }
-
-          // Pass 1: Soft additive LED bloom (only on dark backgrounds — fast & zero shadowBlur cost)
-          if (isDarkBg && litDots.length > 0) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            for (let k = 0; k < litDots.length; k += 6) {
-              const cx = litDots[k];
-              const cy = litDots[k + 1];
-              const r = litDots[k + 2];
-              const g = litDots[k + 3];
-              const b = litDots[k + 4];
-              const intensity = litDots[k + 5];
-              ctx.fillStyle = `rgba(${r},${g},${b},${(intensity * 0.22).toFixed(3)})`;
-              ctx.beginPath();
-              ctx.arc(cx, cy, rHalo, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            ctx.restore();
-          }
-
-          // Pass 2: Crisp illuminated SMD diodes + bright center filament
-          for (let k = 0; k < litDots.length; k += 6) {
-            const cx = litDots[k];
-            const cy = litDots[k + 1];
-            const r = litDots[k + 2];
-            const g = litDots[k + 3];
-            const b = litDots[k + 4];
-            const intensity = litDots[k + 5];
-
-            ctx.fillStyle = `rgba(${r},${g},${b},${intensity.toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(cx, cy, rBody, 0, Math.PI * 2);
-            ctx.fill();
-
-            if (isDarkBg && intensity > 0.55 && pitch >= 9) {
-              ctx.fillStyle = `rgba(255,255,255,${(intensity * 0.34).toFixed(3)})`;
-              ctx.beginPath();
-              ctx.arc(cx, cy, rCore, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
         }
       }
 
